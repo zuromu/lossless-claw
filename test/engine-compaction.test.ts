@@ -2033,6 +2033,72 @@ describe("LcmContextEngine.compact token budget plumbing", () => {
     },
   );
 
+  it.each([
+    // The provider's serialized prompt size: the ratio is still meaningful.
+    [207_664, 162_735],
+    // The host's raw-transcript count: framing dominates, the target is
+    // floored at half the declared target instead of collapsing to 35,408.
+    [954_410, 95_590],
+  ])(
+    "keeps forced recovery successful when the host reports %i observed tokens",
+    async (observedTokens, expectedTargetTokens) => {
+      const engine = createEngineWithDeps(
+        {},
+        {
+          log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
+        },
+      );
+      const privateEngine = engine as unknown as {
+        compaction: {
+          evaluate: (
+            conversationId: number,
+            tokenBudget: number,
+            observed?: number,
+          ) => Promise<unknown>;
+          compact: (input: unknown) => Promise<unknown>;
+          compactUntilUnder: (input: unknown) => Promise<unknown>;
+        };
+      };
+
+      vi.spyOn(privateEngine.compaction, "evaluate").mockResolvedValue({
+        shouldCompact: false,
+        reason: "none",
+        storedTokens: 176_766,
+        currentTokens: 176_766,
+        threshold: 191_181,
+      });
+      // A successful compaction: 176,766 → 46,009 (a 74% reduction).
+      vi.spyOn(privateEngine.compaction, "compact").mockResolvedValue({
+        actionTaken: true,
+        tokensBefore: 176_766,
+        tokensAfter: 46_009,
+        condensed: true,
+      });
+      const compactUntilUnderSpy = vi.spyOn(privateEngine.compaction, "compactUntilUnder");
+
+      const sessionId = `forced-recovery-observed-${observedTokens}`;
+      await engine.ingest({
+        sessionId,
+        message: { role: "user", content: "trigger" } as AgentMessage,
+      });
+
+      const result = await engine.compact({
+        sessionId,
+        sessionFile: "/tmp/session.jsonl",
+        tokenBudget: 245_105,
+        currentTokenCount: observedTokens,
+        force: true,
+        compactionTarget: "budget",
+        runtimeSettings: buildRuntimeSettings("openclaw-embedded"),
+      });
+
+      expect(compactUntilUnderSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ targetTokens: expectedTargetTokens }),
+      );
+      expect(result.ok, JSON.stringify(result)).toBe(true);
+    },
+  );
+
   it("keeps the threshold target when the host-observed prompt is already under it", async () => {
     const engine = createEngine();
     const privateEngine = engine as unknown as {

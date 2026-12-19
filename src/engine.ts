@@ -2233,6 +2233,14 @@ export class LcmContextEngine implements ContextEngine {
     // tool-heavy context. Forced budget recovery scales its target into stored
     // units with the host's stored/observed ratio so a host that is still
     // overflowing cannot be answered with an under-target no-op.
+    //
+    // That ratio only sizes the stored target while compactable content
+    // dominates the observed count. Once host framing dwarfs the stored
+    // context the ratio says nothing about how far compaction can go, and a
+    // recovery that already removed most of the context is reported as a
+    // failure against a target it can never reach. Never scale the target
+    // below half of the declared one: forced recovery still has to create
+    // headroom, but it does not chase a target the host's own framing sets.
     const hostObservedStoredTargetTokens =
       forcedBudgetRecovery &&
       promptFramingOwnedByHost &&
@@ -2243,7 +2251,12 @@ export class LcmContextEngine implements ContextEngine {
             1,
             Math.min(
               forcedBudgetTargetTokens,
-              Math.floor((decisionStoredTokens * forcedBudgetTargetTokens) / observedTokens),
+              Math.max(
+                Math.floor(forcedBudgetTargetTokens / 2),
+                Math.floor(
+                  (decisionStoredTokens * forcedBudgetTargetTokens) / observedTokens,
+                ),
+              ),
             ),
           )
         : undefined;
